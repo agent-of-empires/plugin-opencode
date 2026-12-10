@@ -78,6 +78,25 @@ detection remains the status source. A missing report is not an invalid one: the
 host keeps the session's pane status until the extension publishes, so
 installing the AoE plugin before the extension does not blank status.
 
+### Declared pane fallback
+
+The manifest declares `detection.mode = "native_or_pane"` with eight pane rules
+(API 39), so the plugin carries the fallback its sessions need instead of
+depending on a detector in core. They read the same screen signals in the same
+order the detector core still ships for the tool: the two interrupt hints and
+the spinner are `running`, then the permission and question phrasings, the
+`Allow once` row, a `❯`-marked numbered choice and a parked `>` prompt are
+`waiting`. No rule matching reads `idle`, as a configured rule set does.
+
+Core keeps its own detector for a tool it still ships, so these rules are not
+read yet: the built-in detector wins by design, and the rules take over when
+core drops OpenCode's. Until then they are what licenses that removal, and they
+are checked against the detector they replace by the manifest test below.
+
+The manifest needs a host implementing API 39. An older host refuses it with an
+unsupported-API-version or invalid-declaration error and keeps the built-in
+detector, so the session's status does not change.
+
 ## Install
 
 ### OpenCode extension
@@ -169,7 +188,12 @@ answered in OpenCode.
 
 ```sh
 bun test tests
+cargo test --locked --manifest-path tests/manifest/Cargo.toml
 ```
+
+The manifest test validates `aoe-plugin.toml` against the pinned AoE schema and
+fails if an API-38 host would accept the pane rules or a rule stops carrying
+exactly one matcher.
 
 The tests cover the version gate, event classification, prompt mapping, reply
 validation and application, report file hardening, and the unsupported-version

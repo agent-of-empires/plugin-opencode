@@ -1,3 +1,4 @@
 node_modules/
 .aoe-build/
 *.log
+tests/manifest/target/
