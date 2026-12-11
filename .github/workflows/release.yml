@@ -1,10 +1,15 @@
 name: Release
 
-# Merging the release-please PR (release-please.yml) creates the `vX.Y.Z` tag and
-# a GitHub Release whose notes are that version's CHANGELOG.md section, having
-# already bumped package.json and aoe-plugin.toml. This workflow re-runs the
-# checks, refuses a tag that disagrees with either version field, and attaches a
-# source archive and its sha256 to that release.
+# Merging the release-please PR (release-please.yml) cuts the `vX.Y.Z` tag and a
+# draft GitHub Release whose notes are that version's CHANGELOG.md section,
+# having already bumped package.json and aoe-plugin.toml. This workflow re-runs
+# the checks on the tagged commit, refuses a tag that disagrees with either
+# version field, attaches a source archive and its sha256, and publishes the
+# draft last. A release whose commit fails validation therefore stays a draft.
+#
+# `force-tag-creation` in release-please-config.json is what makes the tag exist
+# here: GitHub creates the tag of a draft release only when it is published, and
+# a missing tag makes release-please read every commit as unreleased.
 #
 # It runs two ways. `workflow_call` is how release-please.yml reaches it on the
 # run that created the release: a release created with GITHUB_TOKEN starts no
@@ -68,7 +73,12 @@ jobs:
           STATUS="$(printf '%s\n' "$RESPONSE" | awk 'NR == 1 && /^HTTP\// {print $2}')"
           case "$STATUS" in
             200)
-              echo "ref=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+              # The full ref, not the short name: checkout prefers a branch that
+              # happens to share it, and then the archive would carry that
+              # branch's commit under the tag. Only publish a draft, since
+              # release-please cuts the release before this job validates it.
+              echo "ref=refs/tags/${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+              echo "draft=$(gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft' 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
               ;;
             404)
               # Releases are cut from main. A dispatch on a branch that also
@@ -79,6 +89,7 @@ jobs:
                 exit 1
               fi
               echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+              echo "draft=false" >> "$GITHUB_OUTPUT"
               echo "::notice::${RELEASE_TAG} does not exist yet; releasing ${GITHUB_SHA} and tagging it there."
               ;;
             *)
@@ -97,6 +108,13 @@ jobs:
         with:
           bun-version: latest
       - run: bun test tests
+
+      # The manifest contract lives in the Rust suite, which Bun does not run.
+      # checks.yml is not a dependency of this job and a token-created release
+      # PR never receives its checks, so the exact commit being archived has to
+      # be validated here too.
+      - name: Validate against the pinned AoE schema
+        run: cargo test --locked --manifest-path tests/manifest/Cargo.toml
 
       - name: Validate version matches tag
         run: |
@@ -157,6 +175,12 @@ jobs:
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" \
               "${NAME}.tar.gz" "${NAME}.tar.gz.sha256" --clobber
+            # Every check above this line passed, so the release may go public.
+            # It was created as a draft (release-please-config.json), which is
+            # also why the tag does not exist until this point.
+            if [ "${{ steps.ref.outputs.draft }}" = "true" ]; then
+              gh release edit "${RELEASE_TAG}" --draft=false
+            fi
           else
             # The tag does not exist, so this creates it on the commit that was
             # checked out and validated rather than wherever main points later.

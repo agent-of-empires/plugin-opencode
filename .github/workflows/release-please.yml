@@ -3,10 +3,11 @@ name: Release Please
 # Mirrors the paired OMP integration's release-plz flow. Every push to main
 # refreshes one `chore(release): X.Y.Z` PR that bumps the version in
 # package.json and aoe-plugin.toml and writes CHANGELOG.md from the commit
-# subjects. Merging that PR creates the `vX.Y.Z` tag and a GitHub Release whose
-# notes are that changelog section, and the publish job below calls release.yml
-# to attach the source archive to it. Config: release-please-config.json,
-# .release-please-manifest.json.
+# subjects. Merging that PR cuts the `vX.Y.Z` tag and a GitHub Release whose
+# notes are that changelog section, as a draft (release-please-config.json),
+# and the publish job below calls release.yml to validate that commit and attach
+# the source archive; release.yml makes the release public last. Config:
+# release-please-config.json, .release-please-manifest.json.
 #
 # Publishing needs no PAT: a release created with GITHUB_TOKEN cannot start a
 # separate `release: published` workflow, so release.yml is called as a reusable
