@@ -15,7 +15,8 @@ replies = true
 # The pane fallback for a session no report describes yet, or one whose
 # extension is missing. Same signals and same order as the detector core ships
 # for the tool, so the two read one screen the same way: running hints and the
-# spinner first, then the approval dialogs, then a parked prompt.
+# spinner first, then the approval dialogs, then a parked prompt in the last ten
+# non-empty lines, which is the window core reads a parked prompt from.
 [agent_integrations.detection]
 mode = "native_or_pane"
 
@@ -26,6 +27,12 @@ contains = "esc to interrupt"
 [[agent_integrations.detection.pane]]
 status = "running"
 contains = "esc interrupt"
+
+# Core inherits this hint from the shared interrupt template; the two above are
+# OpenCode's own additions to it.
+[[agent_integrations.detection.pane]]
+status = "running"
+contains = "ctrl+c to interrupt"
 
 [[agent_integrations.detection.pane]]
 status = "running"
@@ -45,10 +52,10 @@ regex = '(?i)❯(?:[ \t]*|.* )[123]\.'
 
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?m)^[ \t]*>[ \t]*$'
+regex = '(?m)^[ \t]*>[ \t]*$(?:\n(?:[ \t]*\n)*[ \t]*\S[^\n]*){0,9}(?:\n[ \t]*)*\z'
 
 # A draft at the prompt. Core also withholds this rule from a line carrying an
 # interrupt hint, which the running rules above already claim.
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?m)^[ \t]*>[ \t]\S.{0,96}$'
+regex = '(?m)^[ \t]*>[ \t]\S.{0,96}$(?:\n(?:[ \t]*\n)*[ \t]*\S[^\n]*){0,9}(?:\n[ \t]*)*\z'

@@ -130,6 +130,7 @@ name = "plugin-opencode-manifest-test"
 version = "0.0.0"
 dependencies = [
  "aoe-plugin-api",
+ "regex",
  "toml",
 ]
 
