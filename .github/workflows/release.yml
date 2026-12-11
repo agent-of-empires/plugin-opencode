@@ -1,0 +1,192 @@
+name: Release
+
+# Merging the release-please PR (release-please.yml) cuts the `vX.Y.Z` tag and a
+# draft GitHub Release whose notes are that version's CHANGELOG.md section,
+# having already bumped package.json and aoe-plugin.toml. This workflow re-runs
+# the checks on the tagged commit, refuses a tag that disagrees with either
+# version field, attaches a source archive and its sha256, and publishes the
+# draft last. A release whose commit fails validation therefore stays a draft.
+#
+# `force-tag-creation` in release-please-config.json is what makes the tag exist
+# here: GitHub creates the tag of a draft release only when it is published, and
+# a missing tag makes release-please read every commit as unreleased.
+#
+# It runs two ways. `workflow_call` is how release-please.yml reaches it on the
+# run that created the release: a release created with GITHUB_TOKEN starts no
+# `published` workflow, and calling a reusable workflow is not an event, so no
+# PAT is involved. `workflow_dispatch` republishes a tag by hand, creating the
+# release when there is none yet.
+#
+# A dispatch may name a tag that does not exist yet, which is how a release cut
+# before release-please was adopted is published: checkout cannot resolve a
+# missing ref, so the job resolves the tag when it is there and otherwise
+# releases the dispatched commit, letting `gh release create --target` put the
+# tag on that same commit. Creating a tag that way is allowed from main only,
+# and only when the tag lookup actually answered that the tag is absent.
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.2.0)"
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (e.g. v0.2.0)"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # `inputs` covers both entry points, so checkout and publishing agree.
+  RELEASE_TAG: ${{ inputs.tag }}
+
+# Two runs for one tag would race over the same release: one flips it from
+# created to uploaded or replaces its assets while the other does the same.
+# Serialize them, and never cancel one mid-publication. Other tags are
+# unaffected, so an unrelated release never waits.
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve the ref to release
+        id: ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # Only a 404 means "no such tag". `gh api -i` prints the status line
+          # first (and exits non-zero for an error status), so a rate limit,
+          # 5xx or network failure is told apart from an absent tag instead of
+          # silently falling back to this commit and clobbering the real
+          # release's assets with a different commit's archive.
+          RESPONSE="$(gh api -i "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>&1 || true)"
+          STATUS="$(printf '%s\n' "$RESPONSE" | awk 'NR == 1 && /^HTTP\// {print $2}')"
+          case "$STATUS" in
+            200)
+              # The full ref, not the short name: checkout prefers a branch that
+              # happens to share it, and then the archive would carry that
+              # branch's commit under the tag. Only publish a draft, since
+              # release-please cuts the release before this job validates it.
+              echo "ref=refs/tags/${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+              echo "draft=$(gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft' 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
+              ;;
+            404)
+              # Releases are cut from main. A dispatch on a branch that also
+              # happened to carry the same version fields would otherwise
+              # publish unmerged code and tag it as the release.
+              if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+                echo "::error::${RELEASE_TAG} does not exist, and only main may create it. This run is on ${GITHUB_REF}."
+                exit 1
+              fi
+              echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+              echo "draft=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::${RELEASE_TAG} does not exist yet; releasing ${GITHUB_SHA} and tagging it there."
+              ;;
+            *)
+              echo "::error::Could not look up ${RELEASE_TAG} (HTTP status '${STATUS:-none}'). Not treating that as a missing tag."
+              printf '%s\n' "$RESPONSE"
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.ref.outputs.ref }}
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun test tests
+
+      # The manifest contract lives in the Rust suite, which Bun does not run.
+      # checks.yml is not a dependency of this job and a token-created release
+      # PR never receives its checks, so the exact commit being archived has to
+      # be validated here too.
+      - name: Validate against the pinned AoE schema
+        run: cargo test --locked --manifest-path tests/manifest/Cargo.toml
+
+      - name: Validate version matches tag
+        run: |
+          set -euo pipefail
+          TAG_VERSION="${RELEASE_TAG#v}"
+          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+          MANIFEST_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("aoe-plugin.toml","rb"))["version"])')"
+          echo "tag:             $TAG_VERSION"
+          echo "package.json:    $PACKAGE_VERSION"
+          echo "aoe-plugin.toml: $MANIFEST_VERSION"
+          if [ "$PACKAGE_VERSION" != "$TAG_VERSION" ] || [ "$MANIFEST_VERSION" != "$TAG_VERSION" ]; then
+            echo "::error::Tag $RELEASE_TAG disagrees with package.json ($PACKAGE_VERSION) or aoe-plugin.toml ($MANIFEST_VERSION)."
+            echo "Tags come from merging the release-please PR, which bumps both fields first."
+            exit 1
+          fi
+
+      - name: Build source archive
+        run: |
+          set -euo pipefail
+          NAME="plugin-opencode-${RELEASE_TAG}"
+          git archive --format=tar.gz --prefix="${NAME}/" -o "${NAME}.tar.gz" HEAD
+          sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+          cat "${NAME}.tar.gz.sha256"
+
+      - name: Extract release notes
+        run: |
+          set -euo pipefail
+          # The release PR wrote this version's section into CHANGELOG.md. Accept
+          # both the release-please heading (`## [0.2.0](link) (date)`) and the
+          # bare `## 0.2.0` form. A dispatch that names a version the changelog
+          # does not have yet (a hand-cut tag) leaves the notes empty here and
+          # the fallback below fills them.
+          if [ ! -f CHANGELOG.md ]; then
+            : > release-notes.md
+          else
+          awk -v v="${RELEASE_TAG#v}" '
+            index($0, "## ") == 1 {
+              if (found) exit
+              found = (index($0, "## [" v "]") == 1) || ($0 == "## " v)
+              next
+            }
+            found
+          ' CHANGELOG.md > release-notes.md
+          fi
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "No user-facing changes." > release-notes.md
+          fi
+          cat release-notes.md
+
+      - name: Attach the archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NAME="plugin-opencode-${RELEASE_TAG}"
+          # release-please already created this release; only a hand-cut tag from
+          # the dispatch fallback still needs one.
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" \
+              "${NAME}.tar.gz" "${NAME}.tar.gz.sha256" --clobber
+            # Every check above this line passed, so the release may go public.
+            # It was created as a draft (release-please-config.json), which is
+            # also why the tag does not exist until this point.
+            if [ "${{ steps.ref.outputs.draft }}" = "true" ]; then
+              gh release edit "${RELEASE_TAG}" --draft=false
+            fi
+          else
+            # The tag does not exist, so this creates it on the commit that was
+            # checked out and validated rather than wherever main points later.
+            gh release create "${RELEASE_TAG}" \
+              --target "$(git rev-parse HEAD)" \
+              --title "${RELEASE_TAG}" \
+              --notes-file release-notes.md \
+              "${NAME}.tar.gz" "${NAME}.tar.gz.sha256"
+          fi
