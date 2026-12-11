@@ -1,0 +1,12 @@
+[package]
+name = "plugin-opencode-manifest-test"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# The agent-of-empires#6818 head, the only host that declares `detection.pane`
+# at API 39; re-point at the release that ships it before tagging.
+aoe-plugin-api = { git = "https://github.com/agent-of-empires/agent-of-empires.git", rev = "4d0b4f8adbf0eb3607a973e076f752fa723efff7" }
+toml = "1.1"
+regex = "1"

@@ -78,6 +78,30 @@ detection remains the status source. A missing report is not an invalid one: the
 host keeps the session's pane status until the extension publishes, so
 installing the AoE plugin before the extension does not blank status.
 
+### Declared pane fallback
+
+The manifest declares `detection.mode = "native_or_pane"` with nine pane rules
+(API 39), so the plugin carries the fallback its sessions need instead of
+depending on a detector in core. They read the same screen signals in the same
+order the detector core still ships for the tool: the interrupt hints and the
+spinner are `running`, then the permission and question phrasings, the
+`Allow once` row, a `❯`-marked numbered choice and a parked `>` prompt are
+`waiting`. A parked prompt counts in the last ten non-empty lines, the window
+core reads it from, so a prompt that has scrolled further up is not one. No rule
+matching reads `idle`, as a configured rule set does.
+
+Core keeps its own detector for a tool it still ships, so these rules are not
+read yet: the built-in detector wins by design, and the rules take over when
+core drops OpenCode's. Until then they are what licenses that removal. The
+manifest test checks the declaration against the pinned schema and reads screens
+through the rules, including a prompt scrolled out of that window; it does not
+call core's detector, so it pins what the rules read, not parity with the
+detector on every screen.
+
+The manifest needs a host implementing API 39. An older host refuses it with an
+unsupported-API-version or invalid-declaration error and keeps the built-in
+detector, so the session's status does not change.
+
 ## Install
 
 ### OpenCode extension
@@ -169,7 +193,15 @@ answered in OpenCode.
 
 ```sh
 bun test tests
+cargo test --locked --manifest-path tests/manifest/Cargo.toml
 ```
+
+The manifest test validates `aoe-plugin.toml` against the pinned API 39 schema,
+fails if a rule stops carrying exactly one matcher, and reads a set of screens
+through the declared rules. It also checks that a manifest declaring API 38 is
+refused by that validator: the declaration gate, not an older host's parser, so
+older-host compatibility rests on the version check in the section above rather
+than on this test.
 
 The tests cover the version gate, event classification, prompt mapping, reply
 validation and application, report file hardening, and the unsupported-version
