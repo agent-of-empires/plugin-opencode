@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/agent-of-empires/plugin-opencode/compare/v0.2.0...v0.2.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* classify the doubled prompt as waiting ([14fcc19](https://github.com/agent-of-empires/plugin-opencode/commit/14fcc1923d7662c117e31650746cdd5318d4dff8))
+
 ## [0.2.0](https://github.com/agent-of-empires/plugin-opencode/compare/v0.1.1...v0.2.0) (2026-12-11)
 
 
