@@ -50,9 +50,10 @@ regex = '(?i)allow once[ \t]+allow always'
 status = "waiting"
 regex = '(?i)❯(?:[ \t]*|.* )[123]\.'
 
+# A parked prompt, including OpenCode's doubled `>>` prompt.
 [[agent_integrations.detection.pane]]
 status = "waiting"
-regex = '(?m)^[ \t]*>[ \t]*$(?:\n(?:[ \t]*\n)*[ \t]*\S[^\n]*){0,9}(?:\n[ \t]*)*\z'
+regex = '(?m)^[ \t]*>{1,2}[ \t]*$(?:\n(?:[ \t]*\n)*[ \t]*\S[^\n]*){0,9}(?:\n[ \t]*)*\z'
 
 # A draft at the prompt. Core also withholds this rule from a line carrying an
 # interrupt hint, which the running rules above already claim.

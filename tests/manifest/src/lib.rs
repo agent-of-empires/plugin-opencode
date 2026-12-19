@@ -172,7 +172,7 @@ mod tests {
         // A prompt that has scrolled above the ten non-empty lines core reads a
         // parked prompt from must not read as waiting.
         let stale_prompt = format!("> done\n{}", "output\n".repeat(11));
-        let cases: [(&str, Option<AgentIntegrationStatus>); 8] = [
+        let cases: [(&str, Option<AgentIntegrationStatus>); 9] = [
             (
                 "  ┃\n  ┃  Ask anything... \"What is the tech stack?\"\n  ┃\n  ┃  Sisyphus · Claude Opus\n  ╹▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀\n   tab agents  ctrl+p commands\n\n\n\n  ~/project  ⊙ 7 MCP /status   1.17.12\n",
                 None,
@@ -183,6 +183,10 @@ mod tests {
             ),
             (
                 "> hello\n   tab agents  ctrl+p commands\n  ~/project\n",
+                Some(AgentIntegrationStatus::Waiting),
+            ),
+            (
+                "Ready\n>>",
                 Some(AgentIntegrationStatus::Waiting),
             ),
             (stale_prompt.as_str(), None),
