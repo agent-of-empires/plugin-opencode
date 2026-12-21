@@ -903,9 +903,10 @@ export function createBridge(options: BridgeOptions): Bridge {
     // Older 2.x builds have no server-side form reply API; the TUI part reads
     // this response and answers it, so leave the file for that part.
     if (formPrompt && reply.response.kind === "question" && !options.serverForms) return false;
+    const answered = snapshot.prompt;
     applied.add(reply.response_id);
     try {
-      await options.respond(snapshot.prompt, reply);
+      await options.respond(answered, reply);
     } catch (error) {
       log(`could not deliver reply: ${String(error)}`);
       return false;
@@ -915,9 +916,11 @@ export function createBridge(options: BridgeOptions): Bridge {
     } catch {
       // The host replaces the file on the next response either way.
     }
-    prompt = null;
-    status = "running";
-    revision += 1;
+    if (prompt === answered) {
+      prompt = null;
+      status = "running";
+      revision += 1;
+    }
     written = undefined;
     await flush();
     return true;

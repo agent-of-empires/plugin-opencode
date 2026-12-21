@@ -113,19 +113,19 @@ detector, so the session's status does not change.
 
 OpenCode 1.x and 2.x both discover direct files in the plugin directory, and
 OpenCode 2.x resolves a plugin's `tui` entrypoint only through a plugin
-directory. Install both files as one directory:
+directory. Install all three files as one directory:
 
 ```sh
 mkdir -p ~/.config/opencode/plugins/aoe-status
-cp opencode-extension/index.ts opencode-extension/tui.ts ~/.config/opencode/plugins/aoe-status/
+cp opencode-extension/index.ts opencode-extension/tui.ts opencode-extension/forms.ts ~/.config/opencode/plugins/aoe-status/
 ```
 
 `index.ts` is the server part; `tui.ts` is the TUI part OpenCode loads beside
-it. On OpenCode 2.4.5 and newer the server part answers OpenCode 2 forms
-directly, so a single-file copy (`aoe-status.ts`) covers them too. On earlier
-2.x builds a single-file copy still reports status and answers permissions and
-1.x questions, but OpenCode 2 forms stay in OpenCode because only the TUI part
-can reply there. See
+it; `forms.ts` is the shared form mapping imported by both. Keep all three
+files together: `index.ts` imports `forms.ts` unconditionally, so copying
+`index.ts` alone does not load. On OpenCode 2.4.5 and newer the server part
+answers OpenCode 2 forms directly; on earlier 2.x builds only the TUI part can
+reply to them, so both entrypoints are needed there. See
 [OpenCode plugins](https://opencode.ai/docs/plugins/) for package-based installs.
 
 ### AoE plugin

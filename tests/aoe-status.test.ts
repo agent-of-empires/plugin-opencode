@@ -578,11 +578,74 @@ test("a form reply reaches the server only when it owns the form API", async () 
     );
     expect(await owned.bridge.pollReply()).toBe(true);
     expect(owned.delivered).toEqual([{ kind: "question", answers: [["staging"]] }]);
+    expect(owned.bridge.snapshot()?.prompt).toBeNull();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
 
+test("a finished form reply does not clear a newer prompt", async () => {
+  const root = privateDirectory();
+  try {
+    const directory = path.join(root, INSTANCE);
+    await ensurePrivateDirectories(root, directory, UID);
+    let entered!: () => void;
+    let release!: () => void;
+    const inRespond = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const delivered: string[] = [];
+    const bridge = createBridge({
+      instanceId: INSTANCE,
+      directory,
+      providerVersion: "2.4.5",
+      uid: UID,
+      pid: PID,
+      serverForms: true,
+      respond: async (prompt) => {
+        delivered.push(prompt.id);
+        entered();
+        await gate;
+      },
+    });
+    const form = (id: string) =>
+      v2Event("form.created", {
+        sessionID: "ses_root",
+        form: {
+          id,
+          sessionID: "ses_root",
+          title: "Pick",
+          fields: [{ key: "env", type: "string", options: [{ value: "stg", label: "staging" }] }],
+        },
+      });
+    await bridge.observe(v2Event("session.created", { sessionID: "ses_root" }));
+    await bridge.observe(v2Event("session.execution.started", { sessionID: "ses_root" }));
+    await bridge.observe(form("frm_1"));
+    writeFileSync(
+      path.join(directory, REPLY_NAME),
+      JSON.stringify(
+        reply({
+          prompt_id: "frm_1",
+          revision: bridge.snapshot()!.revision,
+          response: { kind: "question", answers: [{ id: "env", selected_options: ["staging"] }] },
+        }),
+      ),
+      { mode: 0o600 },
+    );
+    const polling = bridge.pollReply();
+    await inRespond;
+    await bridge.observe(form("frm_2"));
+    release();
+    expect(await polling).toBe(true);
+    expect(delivered).toEqual(["frm_1"]);
+    expect(bridge.snapshot()).toMatchObject({ status: "waiting", prompt: { id: "frm_2" } });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("an unsupported provider version publishes status without prompts or replies", async () => {
   const root = privateDirectory();
