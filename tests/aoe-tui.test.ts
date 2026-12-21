@@ -7,13 +7,15 @@ import {
   REPLY_NAME,
   SNAPSHOT_NAME,
   readSnapshot,
+  writeFormOwner,
   writeSnapshot,
   type Answer,
   type Prompt,
   type QuestionPrompt,
   type Snapshot,
 } from "../opencode-extension/index.ts";
-import { createFormRelay, planFormReply, type Form, type FormReply, type TuiContext } from "../opencode-extension/tui.ts";
+import { planFormReply, type Form, type FormReply } from "../opencode-extension/forms.ts";
+import { createFormRelay, type TuiContext } from "../opencode-extension/tui.ts";
 
 const INSTANCE = "instance-a";
 const SESSION = "ses_root";
@@ -211,6 +213,33 @@ test("the relay answers the pending form once and removes the response", async (
     expect(await relay.pollOnce()).toBe(false);
     expect(submitted).toHaveLength(1);
     expect(readSnapshot(directory, UID, INSTANCE)).toBeDefined();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the relay leaves forms to the server part when it owns the form API", async () => {
+  const directory = privateDirectory();
+  try {
+    const report = snapshot(questionPrompt(["env"], ["staging", "production"]));
+    await writeSnapshot(directory, report);
+    writeReport(directory, report, [{ id: "env", selected: ["staging"] }]);
+
+    const submitted: FormReply[] = [];
+    const relay = createFormRelay({
+      context: contextWith(() => [form], submitted),
+      instanceId: INSTANCE,
+      directory,
+      uid: UID,
+    });
+    await writeFormOwner(directory, report.provider_version);
+    expect(await relay.pollOnce()).toBe(false);
+    expect(submitted).toHaveLength(0);
+
+    // A marker from a dead writer does not claim the form.
+    await writeFormOwner(directory, report.provider_version, 999_999);
+    expect(await relay.pollOnce()).toBe(true);
+    expect(submitted).toHaveLength(1);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
