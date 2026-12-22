@@ -29,7 +29,7 @@ ranges before it activates:
 | Range | Notes |
 | --- | --- |
 | `>=1.18.29, <2.0.0` | OpenCode 1.x loads the default export's `server()`, and answers permissions through the server's reply routes. |
-| `>=2.0.0-0, <3.0.0` | OpenCode 2.x loads `setup(ctx)`, subscribes to the event bus, and replies to permissions through `ctx.permission.reply`. Questions are forms there, so the TUI part answers those through `context.data.session.form.reply`. 2.x is still in beta; the plugin API may change, and a compatible extension release will be published when it does. V2 has no combined status event, so the extension maps the execution lifecycle (`session.execution.started` and its terminal events) onto AoE's statuses. |
+| `>=2.0.0-0, <3.0.0` | OpenCode 2.x loads `setup(ctx)`, subscribes to the event bus, and replies to permissions through `ctx.permission.reply`. Questions are forms there: from 2.4.5 the server part answers them through `ctx.session.form.reply`; earlier 2.x builds use the TUI part through `context.data.session.form.reply`. 2.x is still in beta; the plugin API may change, and a compatible extension release will be published when it does. V2 has no combined status event, so the extension maps the execution lifecycle (`session.execution.started` and its terminal events) onto AoE's statuses. |
 
 Prereleases are excluded from the 1.x range and included in the 2.x range.
 OpenCode 1.18.28 and earlier and OpenCode 3.x are not supported.
@@ -61,6 +61,11 @@ that file spells the key `plugin`, so a `plugins` list there is ignored.
 
 Only these builds were exercised. Earlier 1.x releases share the V1 hook shape,
 and other 2.x betas may rename events before the API stabilizes.
+
+OpenCode `2.4.5` added `ctx.session.form` (`get`, `reply`) to the server plugin
+context. The extension probes for it at runtime and answers forms from the
+server part when it is present. That path is covered by unit tests but has not
+yet been exercised against a live 2.4.5 or newer build.
 
 ### Unsupported versions and missing plugins
 
@@ -108,17 +113,19 @@ detector, so the session's status does not change.
 
 OpenCode 1.x and 2.x both discover direct files in the plugin directory, and
 OpenCode 2.x resolves a plugin's `tui` entrypoint only through a plugin
-directory. Install both files as one directory:
+directory. Install all three files as one directory:
 
 ```sh
 mkdir -p ~/.config/opencode/plugins/aoe-status
-cp opencode-extension/index.ts opencode-extension/tui.ts ~/.config/opencode/plugins/aoe-status/
+cp opencode-extension/index.ts opencode-extension/tui.ts opencode-extension/forms.ts ~/.config/opencode/plugins/aoe-status/
 ```
 
 `index.ts` is the server part; `tui.ts` is the TUI part OpenCode loads beside
-it. A single-file copy (`aoe-status.ts`) still reports status and answers
-permissions and 1.x questions, but OpenCode 2 forms then stay in OpenCode,
-because only the TUI part can reply to one. See
+it; `forms.ts` is the shared form mapping imported by both. Keep all three
+files together: `index.ts` imports `forms.ts` unconditionally, so copying
+`index.ts` alone does not load. On OpenCode 2.4.5 and newer the server part
+answers OpenCode 2 forms directly; on earlier 2.x builds only the TUI part can
+reply to them, so both entrypoints are needed there. See
 [OpenCode plugins](https://opencode.ai/docs/plugins/) for package-based installs.
 
 ### AoE plugin
@@ -181,13 +188,17 @@ OpenCode remains the approval authority. This extension does not intercept tool
 execution, approve calls on AoE's behalf, or change OpenCode's ruleset. If
 reporting or reply delivery fails, OpenCode's native prompt stays available.
 
-OpenCode 2.x asks through forms, not questions. The server context has no form
-API, so the server part publishes the form as an AoE question prompt and leaves
-the AoE reply on disk; the TUI part reads it, maps the selected labels back onto
-the form's option values, and submits the answer through
-`context.data.session.form.reply`. Without the TUI part (or when the form is
-missing or cannot be mapped completely) the prompt is published but must be
-answered in OpenCode.
+OpenCode 2.x asks through forms, not questions. On builds whose server context
+exposes `ctx.session.form` (2.4.5 and newer), the server part reads the pending
+form's fields, maps the selected labels back onto their option values, submits
+the answer through `ctx.session.form.reply`, and marks the integration
+directory so the TUI relay leaves that form to it. On earlier 2.x builds the
+server context has no form API: the server part publishes the form as an AoE
+question prompt and leaves the AoE reply on disk; the TUI part reads it, maps
+the selected labels back onto the form's option values, and submits the answer
+through `context.data.session.form.reply`. Without the TUI part on those builds
+(or when the form is missing or cannot be mapped completely) the prompt is
+published but must be answered in OpenCode.
 
 ## Development
 

@@ -16,6 +16,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, rea
 import type { Stats } from "node:fs";
 import { mkdir, open, rename, unlink } from "node:fs/promises";
 import path from "node:path";
+import { planFormReply, type Form } from "./forms.ts";
 
 export const SNAPSHOT_SCHEMA_VERSION = 1;
 export const SNAPSHOT_NAME = "integration-agent-of-empires.opencode.json";
@@ -30,6 +31,7 @@ export const REPLY_KEY = "F12";
 export const INTEGRATION_DIR_ENV = "AOE_INTEGRATION_DIR";
 export const SESSION_SOURCE_ENV = "AOE_SESSION_SOURCE";
 export const SESSION_ID_NAME = "session_id";
+export const FORM_OWNER_NAME = "integration-agent-of-empires.opencode.server-forms";
 const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /// A publish target that cannot be guessed or planted before it is written. The
@@ -695,8 +697,40 @@ export async function writeSessionId(directory: string, leaf: string, sessionId:
   await publishAtomically(temporary, path.join(directory, leaf), Buffer.from(sessionId, "utf8"));
 }
 
-/// Read the report this instance published, for the TUI part that answers
-/// OpenCode 2 forms: an AoE reply for a form has no server-side reply API.
+export type FormOwner = { version: string; pid: number };
+
+/// The server part marks the directory when OpenCode gives it the form reply
+/// API, so the TUI relay leaves those forms to it.
+export async function writeFormOwner(directory: string, version: string, pid = process.pid): Promise<void> {
+  const temporary = temporaryName(directory, FORM_OWNER_NAME);
+  const owner: FormOwner = { version, pid };
+  await publishAtomically(
+    temporary,
+    path.join(directory, FORM_OWNER_NAME),
+    Buffer.from(`${JSON.stringify(owner)}\n`, "utf8"),
+  );
+}
+
+export function readFormOwner(directory: string, uid: number): FormOwner | undefined {
+  const file = path.join(directory, FORM_OWNER_NAME);
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o7777) !== 0o600 || stat.size > MAX_FILE_BYTES) {
+      return undefined;
+    }
+    const value: unknown = JSON.parse(readFileSync(descriptor, "utf8"));
+    if (!isRecord(value) || typeof value.version !== "string" || typeof value.pid !== "number") return undefined;
+    return { version: value.version, pid: value.pid };
+  } catch {
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
+  }
+}
+
+/// Read the report this instance published, for the TUI form relay and tests.
 export function readSnapshot(directory: string, uid: number, instanceId: string): Snapshot | undefined {
   const file = path.join(directory, SNAPSHOT_NAME);
   let descriptor: number | undefined;
@@ -766,6 +800,9 @@ export type BridgeOptions = {
   /// host can see the version, but no prompt is offered and no reply is read.
   replies?: boolean;
   respond: Responder;
+  /// True when the server context exposes OpenCode's form reply API; a form
+  /// prompt then belongs to `respond` instead of the TUI relay.
+  serverForms?: boolean;
   uid?: number;
   pid?: number;
   heartbeatMs?: number;
@@ -863,12 +900,13 @@ export function createBridge(options: BridgeOptions): Bridge {
     if (!replies || !snapshot || !snapshot.prompt) return false;
     const reply = readReply(options.directory, uid, snapshot);
     if (!reply || applied.has(reply.response_id)) return false;
-    // A form has no server-side reply API; the TUI part reads this same
-    // response and answers it, so leave the file for that part.
-    if (formPrompt && reply.response.kind === "question") return false;
+    // Older 2.x builds have no server-side form reply API; the TUI part reads
+    // this response and answers it, so leave the file for that part.
+    if (formPrompt && reply.response.kind === "question" && !options.serverForms) return false;
+    const answered = snapshot.prompt;
     applied.add(reply.response_id);
     try {
-      await options.respond(snapshot.prompt, reply);
+      await options.respond(answered, reply);
     } catch (error) {
       log(`could not deliver reply: ${String(error)}`);
       return false;
@@ -878,9 +916,11 @@ export function createBridge(options: BridgeOptions): Bridge {
     } catch {
       // The host replaces the file on the next response either way.
     }
-    prompt = null;
-    status = "running";
-    revision += 1;
+    if (prompt === answered) {
+      prompt = null;
+      status = "running";
+      revision += 1;
+    }
     written = undefined;
     await flush();
     return true;
@@ -969,6 +1009,58 @@ async function serverVersion(serverUrl: URL): Promise<string | undefined> {
   }
 }
 
+export function hasServerFormApi(ctx: Record<string, any>): boolean {
+  const form = ctx?.session?.form;
+  return (
+    isRecord(form) &&
+    typeof form.reply === "function" &&
+    (typeof form.get === "function" || typeof form.list === "function")
+  );
+}
+
+async function loadServerForm(
+  ctx: Record<string, any>,
+  sessionID: string,
+  formID: string,
+): Promise<Form | undefined> {
+  const form = ctx.session.form;
+  let info: unknown;
+  if (typeof form.get === "function") {
+    info = await form.get({ sessionID, formID });
+  } else {
+    const pending = await form.list({ sessionID });
+    info = Array.isArray(pending) ? pending.find((entry) => isRecord(entry) && entry.id === formID) : undefined;
+  }
+  if (!isRecord(info) || !Array.isArray(info.fields)) return undefined;
+  return {
+    id: typeof info.id === "string" && info.id ? info.id : formID,
+    sessionID: typeof info.sessionID === "string" && info.sessionID ? info.sessionID : sessionID,
+    fields: info.fields as Form["fields"],
+  };
+}
+
+/// Answer a form prompt through OpenCode's server form API, using the pending
+/// form's field definitions to map AoE labels back onto option values.
+export async function replyToServerForm(
+  ctx: Record<string, any>,
+  snapshot: Snapshot,
+  reply: Reply,
+): Promise<void> {
+  if (
+    !hasServerFormApi(ctx) ||
+    !snapshot.prompt ||
+    snapshot.prompt.kind !== "question" ||
+    reply.response.kind !== "question"
+  ) {
+    throw new Error("reply does not match the published form prompt");
+  }
+  const form = await loadServerForm(ctx, snapshot.provider_session_id, snapshot.prompt.id);
+  if (!form) throw new Error(`OpenCode exposes no pending form ${snapshot.prompt.id}`);
+  const plan = planFormReply(snapshot, form, reply.response.answers);
+  if (!plan) throw new Error(`could not map the reply onto form ${snapshot.prompt.id}`);
+  await ctx.session.form.reply(plan);
+}
+
 type Wiring = { bridge: Bridge; close?: () => void };
 
 async function v1(input: Record<string, any>): Promise<Wiring | undefined> {
@@ -1048,11 +1140,23 @@ async function v2(ctx: Record<string, any>): Promise<Wiring | undefined> {
     log(`could not secure ${hookDirectory}; leaving status to pane detection`);
     return undefined;
   }
+  const serverForms = supported && hasServerFormApi(ctx);
+  let formOwnerWritten = false;
+  if (serverForms) {
+    try {
+      await writeFormOwner(hookDirectory, version);
+      formOwnerWritten = true;
+    } catch (error) {
+      log(`could not mark server form ownership: ${String(error)}`);
+    }
+  }
+  const useServerForms = serverForms && formOwnerWritten;
   const bridge = createBridge({
     instanceId,
     directory: hookDirectory,
     providerVersion: version,
     replies: supported,
+    serverForms: useServerForms,
     log,
     respond: async (prompt, reply) => {
       const call = providerReply(prompt, reply);
@@ -1061,6 +1165,12 @@ async function v2(ctx: Record<string, any>): Promise<Wiring | undefined> {
       if (!sessionID) throw new Error("no provider session to answer");
       if (call.kind === "approval") {
         await ctx.permission.reply({ sessionID, requestID: prompt.id, decision: call.choice });
+        return;
+      }
+      if (useServerForms) {
+        const snapshot = bridge.snapshot();
+        if (!snapshot) throw new Error("no provider session to answer");
+        await replyToServerForm(ctx, snapshot, reply);
         return;
       }
       if (typeof ctx.question?.reply === "function") {
@@ -1093,6 +1203,7 @@ async function v2(ctx: Record<string, any>): Promise<Wiring | undefined> {
     close: () => {
       controller.abort();
       bridge.stop();
+      if (formOwnerWritten) void unlink(path.join(hookDirectory, FORM_OWNER_NAME)).catch(() => {});
     },
   };
 }

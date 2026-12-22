@@ -13,12 +13,14 @@ import {
   createBridge,
   createTracker,
   ensurePrivateDirectories,
+  hasServerFormApi,
   integrationDirectory,
   integrationPaths,
   isSupportedVersion,
   providerReply,
   questionPrompt,
   readReply,
+  replyToServerForm,
   resolveInstanceId,
   satisfies,
   sessionIdLeaf,
@@ -472,6 +474,174 @@ test("the bridge publishes transitions, applies one reply, and ignores a stale d
     writeFileSync(path.join(directory, REPLY_NAME), JSON.stringify(reply({ revision: 2 })), { mode: 0o600 });
     expect(await bridge.pollReply()).toBe(false);
     expect(delivered).toHaveLength(1);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the server form responder maps labels to field values through ctx.session.form", async () => {
+  const snapshotForm = snapshot({
+    prompt: {
+      kind: "question",
+      id: "frm_1",
+      title: "Which environment?",
+      questions: [
+        {
+          id: "env",
+          question: "Which environment?",
+          options: [{ label: "staging", description: null }],
+          multi: false,
+          recommended: null,
+        },
+      ],
+    },
+  });
+  const submitted: unknown[] = [];
+  const ctx = {
+    session: {
+      form: {
+        get: async () => ({
+          id: "frm_1",
+          sessionID: "ses_root",
+          fields: [{ key: "env", type: "string", required: true, options: [{ value: "stg", label: "staging" }] }],
+        }),
+        reply: async (input: unknown) => {
+          submitted.push(input);
+        },
+      },
+    },
+  };
+  expect(hasServerFormApi({ session: {} })).toBe(false);
+  expect(hasServerFormApi(ctx)).toBe(true);
+  await replyToServerForm(
+    ctx,
+    snapshotForm,
+    reply({
+      prompt_id: "frm_1",
+      response: { kind: "question", answers: [{ id: "env", selected_options: ["staging"] }] },
+    }) as any,
+  );
+  expect(submitted).toEqual([{ sessionID: "ses_root", formID: "frm_1", answer: { env: "stg" } }]);
+});
+
+test("a form reply reaches the server only when it owns the form API", async () => {
+  const root = privateDirectory();
+  try {
+    const directory = path.join(root, INSTANCE);
+    await ensurePrivateDirectories(root, directory, UID);
+    const formEvent = v2Event("form.created", {
+      sessionID: "ses_root",
+      form: {
+        id: "frm_1",
+        sessionID: "ses_root",
+        title: "Pick",
+        fields: [{ key: "env", type: "string", options: [{ value: "stg", label: "staging" }] }],
+      },
+    });
+    const start = async (serverForms: boolean) => {
+      const delivered: unknown[] = [];
+      const bridge = createBridge({
+        instanceId: INSTANCE,
+        directory,
+        providerVersion: "2.4.5",
+        uid: UID,
+        pid: PID,
+        sessionIdLeaf: SESSION_ID_NAME,
+        serverForms,
+        respond: async (prompt, value) => {
+          delivered.push(providerReply(prompt, value));
+        },
+      });
+      await bridge.observe(v2Event("session.created", { sessionID: "ses_root" }));
+      await bridge.observe(v2Event("session.execution.started", { sessionID: "ses_root" }));
+      await bridge.observe(formEvent);
+      return { bridge, delivered };
+    };
+    const answer = {
+      kind: "question",
+      answers: [{ id: "env", selected_options: ["staging"] }],
+    };
+    const fallback = await start(false);
+    writeFileSync(
+      path.join(directory, REPLY_NAME),
+      JSON.stringify(reply({ prompt_id: "frm_1", revision: fallback.bridge.snapshot()!.revision, response: answer })),
+      { mode: 0o600 },
+    );
+    expect(await fallback.bridge.pollReply()).toBe(false);
+    expect(fallback.delivered).toHaveLength(0);
+
+    const owned = await start(true);
+    writeFileSync(
+      path.join(directory, REPLY_NAME),
+      JSON.stringify(reply({ prompt_id: "frm_1", revision: owned.bridge.snapshot()!.revision, response: answer })),
+      { mode: 0o600 },
+    );
+    expect(await owned.bridge.pollReply()).toBe(true);
+    expect(owned.delivered).toEqual([{ kind: "question", answers: [["staging"]] }]);
+    expect(owned.bridge.snapshot()?.prompt).toBeNull();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a finished form reply does not clear a newer prompt", async () => {
+  const root = privateDirectory();
+  try {
+    const directory = path.join(root, INSTANCE);
+    await ensurePrivateDirectories(root, directory, UID);
+    let entered!: () => void;
+    let release!: () => void;
+    const inRespond = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const delivered: string[] = [];
+    const bridge = createBridge({
+      instanceId: INSTANCE,
+      directory,
+      providerVersion: "2.4.5",
+      uid: UID,
+      pid: PID,
+      serverForms: true,
+      respond: async (prompt) => {
+        delivered.push(prompt.id);
+        entered();
+        await gate;
+      },
+    });
+    const form = (id: string) =>
+      v2Event("form.created", {
+        sessionID: "ses_root",
+        form: {
+          id,
+          sessionID: "ses_root",
+          title: "Pick",
+          fields: [{ key: "env", type: "string", options: [{ value: "stg", label: "staging" }] }],
+        },
+      });
+    await bridge.observe(v2Event("session.created", { sessionID: "ses_root" }));
+    await bridge.observe(v2Event("session.execution.started", { sessionID: "ses_root" }));
+    await bridge.observe(form("frm_1"));
+    writeFileSync(
+      path.join(directory, REPLY_NAME),
+      JSON.stringify(
+        reply({
+          prompt_id: "frm_1",
+          revision: bridge.snapshot()!.revision,
+          response: { kind: "question", answers: [{ id: "env", selected_options: ["staging"] }] },
+        }),
+      ),
+      { mode: 0o600 },
+    );
+    const polling = bridge.pollReply();
+    await inRespond;
+    await bridge.observe(form("frm_2"));
+    release();
+    expect(await polling).toBe(true);
+    expect(delivered).toEqual(["frm_1"]);
+    expect(bridge.snapshot()).toMatchObject({ status: "waiting", prompt: { id: "frm_2" } });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
