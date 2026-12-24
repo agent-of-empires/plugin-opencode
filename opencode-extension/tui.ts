@@ -98,12 +98,13 @@ export function createFormRelay(options: RelayOptions): Relay {
         report(`could not map the reply onto form ${form.id}; answer it in OpenCode`);
         return false;
       }
-      attempted.add(reply.response_id);
       try {
         await options.context.data.session.form.reply(plan);
       } catch (error) {
         report(`could not answer form ${form.id}: ${String(error)}`);
+        return false;
       }
+      attempted.add(reply.response_id);
       try {
         await unlink(path.join(options.directory, REPLY_NAME));
       } catch {

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -15,7 +15,7 @@ import {
   type Snapshot,
 } from "../opencode-extension/index.ts";
 import { planFormReply, type Form, type FormReply } from "../opencode-extension/forms.ts";
-import { createFormRelay, type TuiContext } from "../opencode-extension/tui.ts";
+import tuiPlugin, { createFormRelay, type TuiContext } from "../opencode-extension/tui.ts";
 
 const INSTANCE = "instance-a";
 const SESSION = "ses_root";
@@ -265,6 +265,91 @@ test("the relay syncs a form the TUI has not loaded yet", async () => {
     expect(submitted).toHaveLength(1);
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the relay retries a form answer when submitting it temporarily fails", async () => {
+  const directory = privateDirectory();
+  try {
+    const report = snapshot(questionPrompt(["env"], ["staging", "production"]));
+    await writeSnapshot(directory, report);
+    writeReport(directory, report, [{ id: "env", selected: ["staging"] }]);
+
+    const submitted: FormReply[] = [];
+    let fail = true;
+    const context: TuiContext = {
+      data: {
+        session: {
+          form: {
+            list: () => [form],
+            sync: async () => {},
+            reply: async (input) => {
+              if (fail) {
+                fail = false;
+                throw new Error("form is not ready");
+              }
+              submitted.push(input);
+            },
+          },
+        },
+      },
+    };
+    const relay = createFormRelay({ context, instanceId: INSTANCE, directory, uid: UID });
+    expect(await relay.pollOnce()).toBe(false);
+    expect(submitted).toHaveLength(0);
+    expect(existsSync(path.join(directory, REPLY_NAME))).toBe(true);
+    expect(await relay.pollOnce()).toBe(true);
+    expect(submitted).toEqual([{ sessionID: SESSION, formID: "frm_1", answer: { env: "stg" } }]);
+    expect(existsSync(path.join(directory, REPLY_NAME))).toBe(false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("the TUI setup watches the configured integration directory", async () => {
+  const root = privateDirectory();
+  const directory = path.join(root, "mounted");
+  mkdirSync(directory, { mode: 0o700 });
+  chmodSync(directory, 0o700);
+  const report = snapshot(questionPrompt(["env"], ["staging", "production"]));
+  await writeSnapshot(directory, report);
+  writeReport(directory, report, [{ id: "env", selected: ["staging"] }]);
+
+  const previousInstance = process.env.AOE_INSTANCE_ID;
+  const previousDirectory = process.env.AOE_INTEGRATION_DIR;
+  process.env.AOE_INSTANCE_ID = INSTANCE;
+  process.env.AOE_INTEGRATION_DIR = directory;
+  const submitted: FormReply[] = [];
+  let close: (() => void) | undefined;
+  try {
+    close = await tuiPlugin.setup({
+      data: {
+        session: {
+          form: {
+            list: () => [form],
+            sync: async () => {},
+            reply: async (input) => {
+              submitted.push(input);
+            },
+          },
+        },
+      },
+    });
+    expect(close).toBeDefined();
+    const replyPath = path.join(directory, REPLY_NAME);
+    const deadline = Date.now() + 2_000;
+    while ((submitted.length === 0 || existsSync(replyPath)) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(submitted).toEqual([{ sessionID: SESSION, formID: "frm_1", answer: { env: "stg" } }]);
+    expect(existsSync(replyPath)).toBe(false);
+  } finally {
+    close?.();
+    if (previousInstance === undefined) delete process.env.AOE_INSTANCE_ID;
+    else process.env.AOE_INSTANCE_ID = previousInstance;
+    if (previousDirectory === undefined) delete process.env.AOE_INTEGRATION_DIR;
+    else process.env.AOE_INTEGRATION_DIR = previousDirectory;
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

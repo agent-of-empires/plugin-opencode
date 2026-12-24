@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import {
+import opencodePlugin, {
   REPLY_NAME,
   SESSION_ID_NAME,
   SNAPSHOT_NAME,
@@ -19,6 +19,7 @@ import {
   isSupportedVersion,
   providerReply,
   questionPrompt,
+  readFormOwner,
   readReply,
   replyToServerForm,
   resolveInstanceId,
@@ -584,6 +585,68 @@ test("a form reply reaches the server only when it owns the form API", async () 
   }
 });
 
+test("a form reply is retried when the pending form is temporarily unavailable", async () => {
+  const root = privateDirectory();
+  try {
+    const directory = path.join(root, INSTANCE);
+    await ensurePrivateDirectories(root, directory, UID);
+    const formEvent = v2Event("form.created", {
+      sessionID: "ses_root",
+      form: {
+        id: "frm_1",
+        sessionID: "ses_root",
+        title: "Pick",
+        fields: [{ key: "env", type: "string", options: [{ value: "stg", label: "staging" }] }],
+      },
+    });
+    let attempts = 0;
+    const delivered: unknown[] = [];
+    const bridge = createBridge({
+      instanceId: INSTANCE,
+      directory,
+      providerVersion: "2.4.5",
+      uid: UID,
+      pid: PID,
+      sessionIdLeaf: SESSION_ID_NAME,
+      serverForms: true,
+      respond: async (prompt, value) => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("OpenCode exposes no pending form frm_1");
+        delivered.push(providerReply(prompt, value));
+      },
+    });
+    await bridge.observe(v2Event("session.created", { sessionID: "ses_root" }));
+    await bridge.observe(v2Event("session.execution.started", { sessionID: "ses_root" }));
+    await bridge.observe(formEvent);
+    writeFileSync(
+      path.join(directory, REPLY_NAME),
+      JSON.stringify(
+        reply({
+          prompt_id: "frm_1",
+          revision: bridge.snapshot()!.revision,
+          response: { kind: "question", answers: [{ id: "env", selected_options: ["staging"] }] },
+        }),
+      ),
+      { mode: 0o600 },
+    );
+
+    expect(await bridge.pollReply()).toBe(false);
+    expect(attempts).toBe(1);
+    expect(delivered).toHaveLength(0);
+    expect(existsSync(path.join(directory, REPLY_NAME))).toBe(true);
+    expect(bridge.snapshot()).toMatchObject({ status: "waiting", prompt: { id: "frm_1" } });
+
+    expect(await bridge.pollReply()).toBe(true);
+    expect(attempts).toBe(2);
+    expect(delivered).toEqual([{ kind: "question", answers: [["staging"]] }]);
+    expect(existsSync(path.join(directory, REPLY_NAME))).toBe(false);
+    expect(bridge.snapshot()).toMatchObject({ status: "running", prompt: null });
+    expect(await bridge.pollReply()).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a finished form reply does not clear a newer prompt", async () => {
   const root = privateDirectory();
   try {
@@ -699,6 +762,41 @@ test("a launch names the integration directory and the leaf its id belongs to", 
   expect(sessionIdLeaf(undefined)).toBe("session_id");
   expect(sessionIdLeaf("not-a-launch-id")).toBe("session_id");
   expect(sessionIdLeaf("7D442DD2-7B10-4CC4-9207-123456789ABC")).toBe("session_id");
+});
+
+test("a configured integration directory under a non-private parent publishes", async () => {
+  const root = privateDirectory();
+  const parent = path.join(root, "mnt");
+  mkdirSync(parent, { mode: 0o755 });
+  chmodSync(parent, 0o755);
+  const configured = path.join(parent, "aoe");
+  const previousInstance = process.env.AOE_INSTANCE_ID;
+  const previousDirectory = process.env.AOE_INTEGRATION_DIR;
+  process.env.AOE_INSTANCE_ID = INSTANCE;
+  process.env.AOE_INTEGRATION_DIR = configured;
+  try {
+    const close = await opencodePlugin.setup({
+      app: { version: "2.4.5" },
+      session: {
+        form: {
+          get: async () => undefined,
+          reply: async () => {},
+        },
+      },
+    });
+    expect(close).toBeDefined();
+    expect(statSync(configured).mode & 0o777).toBe(0o700);
+    expect(readFormOwner(configured, UID)?.version).toBe("2.4.5");
+    // The configured mount's parent is checked for safety, not made private.
+    expect(statSync(parent).mode & 0o777).toBe(0o755);
+    close?.();
+  } finally {
+    if (previousInstance === undefined) delete process.env.AOE_INSTANCE_ID;
+    else process.env.AOE_INSTANCE_ID = previousInstance;
+    if (previousDirectory === undefined) delete process.env.AOE_INTEGRATION_DIR;
+    else process.env.AOE_INTEGRATION_DIR = previousDirectory;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the bridge publishes the root conversation id next to its report", async () => {

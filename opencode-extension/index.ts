@@ -840,6 +840,9 @@ export function createBridge(options: BridgeOptions): Bridge {
   let timer: ReturnType<typeof setInterval> | undefined;
   let poller: ReturnType<typeof setInterval> | undefined;
   const applied = new Set<string>();
+  // A response being delivered right now is not yet consumed: if delivery
+  // fails the next poll has to retry it from the reply file on disk.
+  const delivering = new Set<string>();
 
   const current = (): Snapshot | undefined => {
     const sessionID = rootSessionID ?? undefined;
@@ -899,18 +902,21 @@ export function createBridge(options: BridgeOptions): Bridge {
     const snapshot = current();
     if (!replies || !snapshot || !snapshot.prompt) return false;
     const reply = readReply(options.directory, uid, snapshot);
-    if (!reply || applied.has(reply.response_id)) return false;
+    if (!reply || applied.has(reply.response_id) || delivering.has(reply.response_id)) return false;
     // Older 2.x builds have no server-side form reply API; the TUI part reads
     // this response and answers it, so leave the file for that part.
     if (formPrompt && reply.response.kind === "question" && !options.serverForms) return false;
     const answered = snapshot.prompt;
-    applied.add(reply.response_id);
+    delivering.add(reply.response_id);
     try {
       await options.respond(answered, reply);
     } catch (error) {
       log(`could not deliver reply: ${String(error)}`);
       return false;
+    } finally {
+      delivering.delete(reply.response_id);
     }
+    applied.add(reply.response_id);
     try {
       await unlink(path.join(options.directory, REPLY_NAME));
     } catch {
