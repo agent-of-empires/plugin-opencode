@@ -67,6 +67,17 @@ context. The extension probes for it at runtime and answers forms from the
 server part when it is present. That path is covered by unit tests but has not
 yet been exercised against a live 2.4.5 or newer build.
 
+### Verification performed for this change
+
+The only OpenCode binary available in this environment was `2.5.1`
+(`/opt/homebrew/Cellar/opencode/2.5.1`); OpenCode `1.19.6` and `2.3.0` were not
+installed, so those builds could not be re-exercised here. Blocker: no archived
+builds or package source for `1.19.6` or `2.3.0` is available through Homebrew
+or the local toolchain, so live parity checks on those versions remain
+unverified. The `2.5.1` build exposes `ctx.session.form`, which exercised the
+server-side form reply path (`>= 2.4.5`); the older `2.x` TUI relay path
+(`< 2.4.5`) remains covered by unit tests.
+
 ### Unsupported versions and missing plugins
 
 On an unsupported version the extension logs one line naming the running
