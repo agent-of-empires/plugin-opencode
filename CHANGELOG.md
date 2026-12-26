@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.3.0](https://github.com/agent-of-empires/plugin-opencode/compare/v0.2.1...v0.3.0) (2026-12-26)
+
+
+### Features
+
+* answer OpenCode 2 forms through the server plugin API ([#10](https://github.com/agent-of-empires/plugin-opencode/issues/10)) ([5e7184f](https://github.com/agent-of-empires/plugin-opencode/commit/5e7184f7e50b582eec53ba3550def8eef2c01694))
+
+
+### Bug Fixes
+
+* retry pending form replies and cover configured directories ([#12](https://github.com/agent-of-empires/plugin-opencode/issues/12)) ([856e7aa](https://github.com/agent-of-empires/plugin-opencode/commit/856e7aa89cf2fbc80ffb25907fecce4227258ba2))
+
 ## [0.2.1](https://github.com/agent-of-empires/plugin-opencode/compare/v0.2.0...v0.2.1) (2026-12-19)
 
 
