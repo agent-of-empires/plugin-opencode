@@ -15,10 +15,12 @@ name: Release Please
 # just cannot trigger a new run. Without any release (a push to main that only
 # refreshed the PR) the publish job is skipped.
 #
-# GitHub does not start `pull_request` workflows for a PR opened with
-# GITHUB_TOKEN, so `checks.yml` never reports on the release PR. This repository
-# has no ruleset requiring those checks, so that only means the release PR is
-# merged on the strength of release.yml re-running the tests after the tag.
+# The release PR is opened with GITHUB_TOKEN. GitHub creates its `pull_request`
+# workflow runs in an approval-required state instead of starting them: a
+# maintainer with write access must select "Approve workflows to run" in the
+# merge box so the required checks run before merging. A later push
+# (release-please force-pushes the release PR) creates a new run that needs the
+# same approval: approve the latest commit.
 #
 # The manifest names the last published version, so its tag has to exist before
 # a run: release-please would otherwise scan from before it and read the missing
