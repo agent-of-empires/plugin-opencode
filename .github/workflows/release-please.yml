@@ -18,7 +18,7 @@ name: Release Please
 # The release PR is opened with GITHUB_TOKEN. GitHub creates its `pull_request`
 # workflow runs in an approval-required state instead of starting them: a
 # maintainer with write access must select "Approve workflows to run" in the
-# merge box so `checks.yml` reports the required checks before merging.
+# merge box so the required checks run before merging.
 #
 # The manifest names the last published version, so its tag has to exist before
 # a run: release-please would otherwise scan from before it and read the missing
