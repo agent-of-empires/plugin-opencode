@@ -1,7 +1,7 @@
 version: 2
 updates:
-  - package-ecosystem: "npm"
-    directory: "/"
+  - package-ecosystem: "cargo"
+    directory: "/tests/manifest"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -10,7 +10,7 @@ updates:
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
-      - "javascript"
+      - "rust"
     commit-message:
       prefix: "chore"
       include: "scope"
@@ -19,9 +19,11 @@ updates:
       semver-minor-days: 14
       semver-major-days: 28
     groups:
-      npm-minor-patch:
+      cargo-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      - dependency-name: "aoe-plugin-api"
 
   - package-ecosystem: "github-actions"
     directory: "/"
