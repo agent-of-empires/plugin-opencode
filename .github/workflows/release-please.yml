@@ -74,7 +74,7 @@ jobs:
           echo "::warning::v${VERSION} is in the manifest but has no tag, and this push is not the release PR's merge. Create it with 'gh workflow run release.yml -f tag=v${VERSION}' so release-please does not scan from before it."
 
       - id: release
-        uses: googleapis/release-please-action@v4
+        uses: googleapis/release-please-action@v5
         with:
           target-branch: main
 
