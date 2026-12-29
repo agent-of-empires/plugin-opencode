@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+inheritance: true
+
+reviews:
+  profile: chill
+  request_changes_workflow: false
+  collapse_walkthrough: false
+  changed_files_summary: true
+  poem: false
