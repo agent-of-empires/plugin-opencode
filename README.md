@@ -234,6 +234,21 @@ one `bash` command, so a permission prompt can be produced without provider
 credentials. Both verified builds are recorded above; rerun the same way against
 a new OpenCode release before widening the declared ranges.
 
+## Release
+
+Release Please opens a PR with the next version and changelog. If GitHub
+requests approval to run the bot's checks, select **Approve workflows to run**
+on the latest commit. Review the release PR and merge after CI passes.
+
+The merge tags the release commit and creates a draft. GitHub Actions checks
+that exact commit and uploads the source archive and SHA-256 before making
+it public. Retry an unpublished draft with
+`gh workflow run release.yml --ref main -f tag=vX.Y.Z`. Do not move release tags
+or use this workflow to change an already published release.
+
+If GitHub refuses to publish an older draft after workflow files changed on
+`main`, leave it unpublished and ask a maintainer to review the pinned release.
+
 ## License
 
 MIT
