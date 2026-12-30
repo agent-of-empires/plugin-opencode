@@ -90,8 +90,17 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ needs.resolve.outputs.sha }}
+          ref: refs/heads/main
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Select the verified main commit
+        env:
+          PINNED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$PINNED_SHA" HEAD
+          git checkout --detach "$PINNED_SHA"
 
       - name: Validate release versions
         run: |
