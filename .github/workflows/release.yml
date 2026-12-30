@@ -1,108 +1,122 @@
 name: Release
 
-# Merging the release-please PR (release-please.yml) cuts the `vX.Y.Z` tag and a
-# draft GitHub Release whose notes are that version's CHANGELOG.md section,
-# having already bumped package.json and aoe-plugin.toml. This workflow re-runs
-# the checks on the tagged commit, refuses a tag that disagrees with either
-# version field, attaches a source archive and its sha256, and publishes the
-# draft last. A release whose commit fails validation therefore stays a draft.
-#
-# `force-tag-creation` in release-please-config.json is what makes the tag exist
-# here: GitHub creates the tag of a draft release only when it is published, and
-# a missing tag makes release-please read every commit as unreleased.
-#
-# It runs two ways. `workflow_call` is how release-please.yml reaches it on the
-# run that created the release: a release created with GITHUB_TOKEN starts no
-# `published` workflow, and calling a reusable workflow is not an event, so no
-# PAT is involved. `workflow_dispatch` republishes a tag by hand, creating the
-# release when there is none yet.
-#
-# A dispatch may name a tag that does not exist yet, which is how a release cut
-# before release-please was adopted is published: checkout cannot resolve a
-# missing ref, so the job resolves the tag when it is there and otherwise
-# releases the dispatched commit, letting `gh release create --target` put the
-# tag on that same commit. Creating a tag that way is allowed from main only,
-# and only when the tag lookup actually answered that the tag is absent.
-
 on:
   workflow_call:
     inputs:
       tag:
-        description: "Tag to release (e.g. v0.2.0)"
-        required: true
         type: string
+        required: true
+      release_id:
+        type: string
+        required: true
+      release_sha:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to release (e.g. v0.2.0)"
+        description: Tag of the draft release to retry
+        type: string
         required: true
 
 permissions:
   contents: read
 
-env:
-  # `inputs` covers both entry points, so checkout and publishing agree.
-  RELEASE_TAG: ${{ inputs.tag }}
-
-# Two runs for one tag would race over the same release: one flips it from
-# created to uploaded or replaces its assets while the other does the same.
-# Serialize them, and never cancel one mid-publication. Other tags are
-# unaffected, so an unrelated release never waits.
 concurrency:
-  group: release-${{ inputs.tag }}
+  group: publish-${{ inputs.tag }}
   cancel-in-progress: false
 
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+
 jobs:
-  release:
+  resolve:
+    name: Verify the draft release target
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # Draft lookup requires push access. Never check out project code here.
     permissions:
       contents: write
+    outputs:
+      sha: ${{ steps.draft.outputs.sha }}
+      id: ${{ steps.draft.outputs.id }}
     steps:
-      - name: Resolve the ref to release
-        id: ref
+      - name: Verify draft identity, tag and main ancestry
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
+          PREPARED_ID: ${{ inputs.release_id }}
+          PREPARED_SHA: ${{ inputs.release_sha }}
         run: |
           set -euo pipefail
-          # Only a 404 means "no such tag". `gh api -i` prints the status line
-          # first (and exits non-zero for an error status), so a rate limit,
-          # 5xx or network failure is told apart from an absent tag instead of
-          # silently falling back to this commit and clobbering the real
-          # release's assets with a different commit's archive.
-          RESPONSE="$(gh api -i "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>&1 || true)"
-          STATUS="$(printf '%s\n' "$RESPONSE" | awk 'NR == 1 && /^HTTP\// {print $2}')"
-          case "$STATUS" in
-            200)
-              # The full ref, not the short name: checkout prefers a branch that
-              # happens to share it, and then the archive would carry that
-              # branch's commit under the tag. Only publish a draft, since
-              # release-please cuts the release before this job validates it.
-              echo "ref=refs/tags/${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-              echo "draft=$(gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft' 2>/dev/null || echo false)" >> "$GITHUB_OUTPUT"
-              ;;
-            404)
-              # Releases are cut from main. A dispatch on a branch that also
-              # happened to carry the same version fields would otherwise
-              # publish unmerged code and tag it as the release.
-              if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-                echo "::error::${RELEASE_TAG} does not exist, and only main may create it. This run is on ${GITHUB_REF}."
-                exit 1
-              fi
-              echo "ref=${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
-              echo "draft=false" >> "$GITHUB_OUTPUT"
-              echo "::notice::${RELEASE_TAG} does not exist yet; releasing ${GITHUB_SHA} and tagging it there."
-              ;;
-            *)
-              echo "::error::Could not look up ${RELEASE_TAG} (HTTP status '${STATUS:-none}'). Not treating that as a missing tag."
-              printf '%s\n' "$RESPONSE"
-              exit 1
-              ;;
-          esac
+          number='(0|[1-9][0-9]*)'
+          if [[ ! "$RELEASE_TAG" =~ ^v${number}\.${number}\.${number}$ ]]; then
+            echo "Release tag $RELEASE_TAG must have the stable format vX.Y.Z." >&2
+            exit 1
+          fi
+          repo="repos/$GITHUB_REPOSITORY"
+          id=$PREPARED_ID
+          sha=$PREPARED_SHA
+          # A manually dispatched caller still invokes this workflow automatically.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch &&
+                "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/.github/workflows/release.yml@refs/heads/main" ]]; then
+            release=$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --json apiUrl,isDraft,isPrerelease,targetCommitish \
+              --jq 'select(.isDraft and (.isPrerelease | not)) | [(.apiUrl | split("/") | last), .targetCommitish] | @tsv')
+            read -r id sha <<< "$release"
+          fi
+          if [[ ! "$id" =~ ^[1-9][0-9]*$ || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Expected a stable draft release pinned to a commit for $RELEASE_TAG." >&2
+            exit 1
+          fi
+          draft=$(gh api "$repo/releases/$id")
+          remote_commit=$(gh api -H 'Accept: application/vnd.github.sha' "$repo/commits/refs/tags/$RELEASE_TAG")
+          if [[ "$remote_commit" != "$sha" ]] || ! jq -e --arg tag "$RELEASE_TAG" --arg sha "$sha" \
+            '.draft and (.prerelease | not) and .tag_name == $tag and .target_commitish == $sha' <<< "$draft" > /dev/null; then
+            echo "The stable draft and its tag do not match the pinned commit for $RELEASE_TAG." >&2
+            exit 1
+          fi
+          if ! gh api "$repo/compare/$sha...main?per_page=1" | jq -e '.status == "ahead" or .status == "identical"' > /dev/null; then
+            echo "The pinned release commit is not on main." >&2
+            exit 1
+          fi
+          printf 'id=%s\nsha=%s\n' "$id" "$sha" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v7
+  validate:
+    needs: resolve
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ steps.ref.outputs.ref }}
+          ref: refs/heads/main
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: Select the verified main commit
+        env:
+          PINNED_SHA: ${{ needs.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$PINNED_SHA" HEAD
+          git checkout --detach "$PINNED_SHA"
+
+      - name: Validate release versions
+        run: |
+          python3 - "$RELEASE_TAG" <<'PY'
+          import json
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          with open("aoe-plugin.toml", "rb") as manifest:
+              versions = [tomllib.load(manifest)["version"]]
+          versions.append(json.loads(Path("package.json").read_text())["version"])
+          tag = sys.argv[1]
+          if any(f"v{version}" != tag for version in versions):
+              raise SystemExit(f"Release tag {tag} does not match manifest and package versions: {versions!r}.")
+          PY
 
       - uses: oven-sh/setup-bun@v2
         with:
@@ -110,83 +124,126 @@ jobs:
       - run: bun test tests
 
       # The manifest contract lives in the Rust suite, which Bun does not run.
-      # checks.yml is not a dependency of this job and a token-created release
-      # PR never receives its checks, so the exact commit being archived has to
-      # be validated here too.
       - name: Validate against the pinned AoE schema
         run: cargo test --locked --manifest-path tests/manifest/Cargo.toml
 
-      - name: Validate version matches tag
+  publish:
+    needs: [resolve, validate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-stable-releases
+      cancel-in-progress: false
+    env:
+      RELEASE_SHA: ${{ needs.resolve.outputs.sha }}
+      RELEASE_ID: ${{ needs.resolve.outputs.id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check publication eligibility and archive the verified commit
         run: |
           set -euo pipefail
-          TAG_VERSION="${RELEASE_TAG#v}"
-          PACKAGE_VERSION="$(node -p "require('./package.json').version")"
-          MANIFEST_VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("aoe-plugin.toml","rb"))["version"])')"
-          echo "tag:             $TAG_VERSION"
-          echo "package.json:    $PACKAGE_VERSION"
-          echo "aoe-plugin.toml: $MANIFEST_VERSION"
-          if [ "$PACKAGE_VERSION" != "$TAG_VERSION" ] || [ "$MANIFEST_VERSION" != "$TAG_VERSION" ]; then
-            echo "::error::Tag $RELEASE_TAG disagrees with package.json ($PACKAGE_VERSION) or aoe-plugin.toml ($MANIFEST_VERSION)."
-            echo "Tags come from merging the release-please PR, which bumps both fields first."
+          git merge-base --is-ancestor "$RELEASE_SHA" HEAD
+          if ! git diff --quiet "$RELEASE_SHA" HEAD -- .github/workflows; then
+            echo "Workflow files differ from current main. Leave this draft unpublished for maintainer review." >&2
             exit 1
           fi
+          cd "$RUNNER_TEMP"
+          name="plugin-opencode-$RELEASE_TAG"
+          git -C "$GITHUB_WORKSPACE" archive --format=tar.gz --prefix="$name/" -o "$PWD/$name.tar.gz" "$RELEASE_SHA"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
 
-      - name: Build source archive
-        run: |
-          set -euo pipefail
-          NAME="plugin-opencode-${RELEASE_TAG}"
-          git archive --format=tar.gz --prefix="${NAME}/" -o "${NAME}.tar.gz" HEAD
-          sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
-          cat "${NAME}.tar.gz.sha256"
-
-      - name: Extract release notes
-        run: |
-          set -euo pipefail
-          # The release PR wrote this version's section into CHANGELOG.md. Accept
-          # both the release-please heading (`## [0.2.0](link) (date)`) and the
-          # bare `## 0.2.0` form. A dispatch that names a version the changelog
-          # does not have yet (a hand-cut tag) leaves the notes empty here and
-          # the fallback below fills them.
-          if [ ! -f CHANGELOG.md ]; then
-            : > release-notes.md
-          else
-          awk -v v="${RELEASE_TAG#v}" '
-            index($0, "## ") == 1 {
-              if (found) exit
-              found = (index($0, "## [" v "]") == 1) || ($0 == "## " v)
-              next
-            }
-            found
-          ' CHANGELOG.md > release-notes.md
-          fi
-          if ! grep -q '[^[:space:]]' release-notes.md; then
-            echo "No user-facing changes." > release-notes.md
-          fi
-          cat release-notes.md
-
-      - name: Attach the archive
+      - name: Publish release
+        working-directory: ${{ runner.temp }}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          NAME="plugin-opencode-${RELEASE_TAG}"
-          # release-please already created this release; only a hand-cut tag from
-          # the dispatch fallback still needs one.
-          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
-            gh release upload "${RELEASE_TAG}" \
-              "${NAME}.tar.gz" "${NAME}.tar.gz.sha256" --clobber
-            # Every check above this line passed, so the release may go public.
-            # It was created as a draft (release-please-config.json), which is
-            # also why the tag does not exist until this point.
-            if [ "${{ steps.ref.outputs.draft }}" = "true" ]; then
-              gh release edit "${RELEASE_TAG}" --draft=false
+          archive="plugin-opencode-$RELEASE_TAG.tar.gz"
+          repo="repos/$GITHUB_REPOSITORY"
+          endpoint="$repo/releases/$RELEASE_ID"
+          fail() {
+            echo "$*" >&2
+            exit 1
+          }
+          verify_draft() {
+            local draft remote_commit
+            draft=$(gh api "$endpoint") || return
+            remote_commit=$(gh api -H 'Accept: application/vnd.github.sha' "$repo/commits/refs/tags/$RELEASE_TAG") || return
+            if [[ "$remote_commit" != "$RELEASE_SHA" ]] || ! jq -e --arg tag "$RELEASE_TAG" --arg sha "$RELEASE_SHA" \
+              '.draft and (.prerelease | not) and .tag_name == $tag and .target_commitish == $sha' <<< "$draft" > /dev/null; then
+              fail "The tag and draft must still point to the tested commit for $RELEASE_TAG."
             fi
-          else
-            # The tag does not exist, so this creates it on the commit that was
-            # checked out and validated rather than wherever main points later.
-            gh release create "${RELEASE_TAG}" \
-              --target "$(git rev-parse HEAD)" \
-              --title "${RELEASE_TAG}" \
-              --notes-file release-notes.md \
-              "${NAME}.tar.gz" "${NAME}.tar.gz.sha256"
-          fi
+          }
+          list_assets() {
+            gh api --paginate "$endpoint/assets?per_page=100" | jq -cs 'add'
+          }
+          verify_asset() {
+            jq -er --arg name "$1" --arg digest "$2" '
+              select(.name == $name and .state == "uploaded" and .digest == $digest)
+              | .id | select(type == "number" and . > 0 and . == floor)'
+          }
+
+          verify_draft
+          assets=$(list_assets)
+          jq -e --arg archive "$archive" '
+            all(.[]; .name == $archive or .name == ($archive + ".sha256")) and
+            (map(.name) | length == (unique | length))' <<< "$assets" > /dev/null ||
+            fail 'Unexpected or duplicate draft assets. No assets were changed.'
+
+          # Validate every existing asset before attempting any upload.
+          declare -A ids digests
+          for asset in "$archive" "$archive.sha256"; do
+            checksum=$(sha256sum "$asset")
+            digests[$asset]="sha256:${checksum%% *}"
+            existing=$(jq -c --arg name "$asset" '.[] | select(.name == $name)' <<< "$assets")
+            if [[ -n "$existing" ]]; then
+              ids[$asset]=$(verify_asset "$asset" "${digests[$asset]}" <<< "$existing") ||
+                fail "Existing asset $asset is invalid or does not match the archive. No assets were changed."
+            fi
+          done
+
+          # Compare numeric version components across all published stable releases.
+          make_latest=$(gh api --paginate "$repo/releases?per_page=100" \
+            --jq '.[] | select((.draft or .prerelease) | not) | .tag_name' |
+            python3 -c '
+          import re
+          import sys
+
+          def version(tag):
+              return tuple((len(part), part) for part in tag[1:].split("."))
+
+          current = version(sys.argv[1])
+          stable = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+          newest = max((version(tag) for tag in map(str.strip, sys.stdin) if stable.fullmatch(tag)), default=())
+          print("false" if newest > current else "true")
+          ' "$RELEASE_TAG")
+
+          for asset in "$archive" "$archive.sha256"; do
+            if [[ -z "${ids[$asset]:-}" ]]; then
+              encoded=$(jq -nr --arg name "$asset" '$name | @uri')
+              uploaded=$(curl --fail-with-body --silent --show-error --request POST \
+                --header "Authorization: Bearer $GH_TOKEN" --header 'Content-Type: application/octet-stream' \
+                --data-binary "@$asset" "https://uploads.github.com/$endpoint/assets?name=$encoded")
+              ids[$asset]=$(verify_asset "$asset" "${digests[$asset]}" <<< "$uploaded") ||
+                fail "Upload of $asset did not return the expected asset."
+            fi
+          done
+
+          assets=$(list_assets)
+          jq -e --arg name "$archive" --argjson archive_id "${ids[$archive]}" \
+            --argjson checksum_id "${ids[$archive.sha256]}" \
+            --arg archive_digest "${digests[$archive]}" --arg checksum_digest "${digests[$archive.sha256]}" '
+              length == 2 and
+              any(.[]; .name == $name and .id == $archive_id and .state == "uploaded" and .digest == $archive_digest) and
+              any(.[]; .name == ($name + ".sha256") and .id == $checksum_id and .state == "uploaded" and .digest == $checksum_digest)
+            ' <<< "$assets" > /dev/null || fail 'The draft asset inventory changed before publication.'
+          # Tag rules must block updates and deletions through the publish request.
+          verify_draft
+          gh api -X PATCH "$endpoint" -f tag_name="$RELEASE_TAG" -F draft=false -f make_latest="$make_latest" \
+            | jq -e --arg tag "$RELEASE_TAG" 'select((.draft | not) and .tag_name == $tag).html_url'
