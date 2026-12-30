@@ -245,5 +245,5 @@ jobs:
             ' <<< "$assets" > /dev/null || fail 'The draft asset inventory changed before publication.'
           # Tag rules must block updates and deletions through the publish request.
           verify_draft
-          gh api -X PATCH "$endpoint" -F draft=false -f make_latest="$make_latest" \
+          gh api -X PATCH "$endpoint" -f tag_name="$RELEASE_TAG" -F draft=false -f make_latest="$make_latest" \
             | jq -e --arg tag "$RELEASE_TAG" 'select((.draft | not) and .tag_name == $tag).html_url'
