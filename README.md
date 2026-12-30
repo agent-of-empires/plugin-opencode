@@ -240,6 +240,16 @@ Release Please opens a PR with the next version and changelog. If GitHub
 requests approval to run the bot's checks, select **Approve workflows to run**
 on the latest commit. Review the release PR and merge after CI passes.
 
+Before using this workflow, enable a tag ruleset that covers stable release
+tags and blocks updates and deletions without bypass, while allowing Release
+Please to create tags. The publisher cannot lock a tag during publication.
+
+A retry leaves invalid or unexpected draft assets untouched. Ask a maintainer
+to inspect the draft if publication stops for this reason or if workflow files
+changed on `main` after the tagged commit. A retry of an older version does not
+replace a newer stable release as Latest. If a newer run supersedes a pending
+publisher, retry the unpublished draft from `main`.
+
 The merge tags the release commit and creates a draft. GitHub Actions checks
 that exact commit and uploads the source archive and SHA-256 before making
 it public. Retry an unpublished draft with
@@ -251,9 +261,6 @@ If Release Please fails before creating a draft, fix the failure and rerun
 Use `release.yml` only after a draft exists. If a tag exists but the draft
 cannot be recovered, leave the tag unchanged and ask a maintainer to recover
 the draft for that exact commit.
-
-If GitHub refuses to publish an older draft after workflow files changed on
-`main`, leave it unpublished and ask a maintainer to review the pinned release.
 
 ## License
 
